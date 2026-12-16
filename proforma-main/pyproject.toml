@@ -44,6 +44,13 @@ src = ["src", "tests"]
 select = ["E", "F", "I", "B", "C4", "UP", "W"]
 ignore = ["E501"]  # line length handled by formatter; long provenance strings are fine
 
+[tool.ruff.lint.per-file-ignores]
+# FastAPI's dependency-injection idiom passes call objects as parameter
+# defaults (Depends(...), Form(...)). That is the framework's documented
+# pattern, so B008 does not apply to the HTTP layer.
+"backend/app/api/*" = ["B008"]
+"backend/app/security.py" = ["B008"]
+
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 addopts = "-q"
