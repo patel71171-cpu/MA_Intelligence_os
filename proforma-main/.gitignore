@@ -1,0 +1,23 @@
+# --- Private planning kit (lives in billdmar/, NEVER in the public project repo) ---
+HANDOFF.md
+
+# --- Python ---
+.venv/
+__pycache__/
+*.py[cod]
+*.egg-info/
+.pytest_cache/
+.ruff_cache/
+.coverage
+coverage.xml
+htmlcov/
+
+# --- Build outputs (intermediates ignored; final deliverables go under releases/ and ARE committed) ---
+out/*
+!out/.gitkeep
+
+# --- OS / editor ---
+.DS_Store
+*.swp
+.idea/
+.vscode/
