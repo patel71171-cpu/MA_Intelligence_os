@@ -1,4 +1,4 @@
-"""Quantitative risk: Monte Carlo simulation engine.
+"""Quantitative risk: Monte Carlo simulation, correlation heatmaps, reverse stress & scenarios.
 
 The engine is deterministic given (model_version, seed, configuration):
 the same inputs reproduce byte-identical outputs. Probabilities are
@@ -10,16 +10,42 @@ from __future__ import annotations
 from typing import Any
 
 from fastapi import APIRouter, Depends, HTTPException
+from pydantic import BaseModel, Field
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from backend.app.api.deals import _get_deal
 from backend.app.database import get_db
-from backend.app.models import Simulation, SimulationSample, User, _utcnow
+from backend.app.models import Deal, Scenario, Simulation, SimulationSample, User, _utcnow
 from backend.app.schemas import SimulationCreate, SimulationOut
 from backend.app.security import get_current_user
 
 router = APIRouter(prefix="/risk", tags=["risk"])
+
+
+class ReverseStressRequest(BaseModel):
+    deal_id: str
+    model_kind: str = "merger"
+    variable: str
+    target_metric: str = "accretion_dilution"
+    threshold: float = 0.0
+    low: float
+    high: float
+    base_inputs: dict[str, Any] = Field(default_factory=dict)
+
+
+class ScenarioCreate(BaseModel):
+    deal_id: str
+    name: str = Field(min_length=1, max_length=255)
+    description: str = ""
+    config: dict[str, Any] = Field(default_factory=dict)
+    results: dict[str, Any] = Field(default_factory=dict)
+    parent_id: str | None = None
+
+
+class ScenarioCompareRequest(BaseModel):
+    deal_id: str
+    scenario_ids: list[str] = Field(min_length=2)
 
 
 @router.post("/simulations", response_model=SimulationOut, status_code=201)
@@ -70,14 +96,18 @@ def run_simulation(
             base_inputs=sim.base_inputs,
         )
     except SimulationError as exc:
-        # Persist the failure before raising: the request-scoped session rolls
-        # back when an exception escapes the endpoint, so an explicit commit
-        # is what keeps the error visible to the user afterwards.
         sim.status = "failed"
         sim.error = str(exc)
         sim.completed_at = _utcnow()
         db.commit()
         raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+    # Clear old samples if re-run
+    for old in db.scalars(
+        select(SimulationSample).where(SimulationSample.simulation_id == sim.id)
+    ).all():
+        db.delete(old)
+    db.flush()
 
     sim.outputs = result["summary"]
     sim.status = "completed"
@@ -97,6 +127,17 @@ def get_simulation(
     db: Session = Depends(get_db),
 ):
     return _get_sim(db, user, simulation_id)
+
+
+@router.delete("/simulations/{simulation_id}", status_code=204)
+def delete_simulation(
+    simulation_id: str,
+    user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    sim = _get_sim(db, user, simulation_id)
+    db.delete(sim)
+    db.flush()
 
 
 @router.get("/simulations/{simulation_id}/samples")
@@ -136,6 +177,28 @@ def tornado(
     return {"simulation_id": sim.id, "metric": data["metric"], "bars": data["bars"]}
 
 
+@router.get("/simulations/{simulation_id}/heatmap")
+def heatmap(
+    simulation_id: str,
+    user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+) -> dict[str, Any]:
+    """Configured and realized correlation matrices for heatmap visualization."""
+    from backend.app.services.monte_carlo import SimulationError, realized_correlation_matrix
+
+    sim = _get_sim(db, user, simulation_id)
+    try:
+        mat = realized_correlation_matrix(
+            seed=sim.random_seed,
+            n_sims=min(sim.n_simulations, 10_000),
+            distributions=sim.distributions,
+            correlation=sim.correlation_matrix,
+        )
+    except SimulationError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    return {"simulation_id": sim.id, **mat}
+
+
 @router.get("/simulations")
 def list_simulations(
     deal_id: str | None = None,
@@ -146,9 +209,162 @@ def list_simulations(
         _get_deal(db, user, deal_id)
         stmt = select(Simulation).where(Simulation.deal_id == deal_id)
     else:
-        stmt = select(Simulation)
+        from backend.app.api._workspace import user_workspaces
+
+        ws_ids = [w.id for w in user_workspaces(db, user)]
+        if not ws_ids:
+            return []
+        stmt = (
+            select(Simulation)
+            .join(Deal, Deal.id == Simulation.deal_id)
+            .where(Deal.workspace_id.in_(ws_ids))
+        )
     rows = db.scalars(stmt.order_by(Simulation.created_at.desc()).limit(100)).all()
     return [SimulationOut.model_validate(r).model_dump(mode="json") for r in rows]
+
+
+@router.post("/reverse-stress")
+def run_reverse_stress(
+    payload: ReverseStressRequest,
+    user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+) -> dict[str, Any]:
+    """Solve for the driver value where a target risk metric hits a threshold."""
+    from backend.app.services.monte_carlo import SimulationError, reverse_stress_test
+
+    _get_deal(db, user, payload.deal_id)
+    try:
+        return reverse_stress_test(
+            model_kind=payload.model_kind,
+            variable=payload.variable,
+            target_metric=payload.target_metric,
+            threshold=payload.threshold,
+            low=payload.low,
+            high=payload.high,
+            base_inputs=payload.base_inputs,
+        )
+    except SimulationError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+
+# ---------------------------------------------------------------------------
+# Scenarios (save, duplicate, compare)
+# ---------------------------------------------------------------------------
+@router.get("/scenarios")
+def list_scenarios(
+    deal_id: str,
+    user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+) -> list[dict[str, Any]]:
+    _get_deal(db, user, deal_id)
+    rows = db.scalars(
+        select(Scenario).where(Scenario.deal_id == deal_id).order_by(Scenario.created_at.desc())
+    ).all()
+    return [_scenario_dict(s) for s in rows]
+
+
+@router.post("/scenarios", status_code=201)
+def create_scenario(
+    payload: ScenarioCreate,
+    user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+) -> dict[str, Any]:
+    _get_deal(db, user, payload.deal_id)
+    existing = db.scalars(
+        select(Scenario).where(Scenario.deal_id == payload.deal_id, Scenario.name == payload.name)
+    ).first()
+    if existing is not None:
+        raise HTTPException(status_code=409, detail=f"Scenario {payload.name!r} already exists")
+    row = Scenario(
+        deal_id=payload.deal_id,
+        name=payload.name,
+        description=payload.description,
+        config=payload.config,
+        results=payload.results,
+        parent_id=payload.parent_id,
+    )
+    db.add(row)
+    db.flush()
+    return _scenario_dict(row)
+
+
+@router.post("/scenarios/{scenario_id}/duplicate", status_code=201)
+def duplicate_scenario(
+    scenario_id: str,
+    user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+) -> dict[str, Any]:
+    src = db.get(Scenario, scenario_id)
+    if src is None:
+        raise HTTPException(status_code=404, detail="Scenario not found")
+    _get_deal(db, user, src.deal_id)
+    copy_name = f"{src.name} (copy)"
+    idx = 2
+    while (
+        db.scalars(
+            select(Scenario).where(Scenario.deal_id == src.deal_id, Scenario.name == copy_name)
+        ).first()
+        is not None
+    ):
+        copy_name = f"{src.name} (copy {idx})"
+        idx += 1
+    copy = Scenario(
+        deal_id=src.deal_id,
+        name=copy_name,
+        description=src.description,
+        config=dict(src.config),
+        results=dict(src.results),
+        parent_id=src.id,
+    )
+    db.add(copy)
+    db.flush()
+    return _scenario_dict(copy)
+
+
+@router.delete("/scenarios/{scenario_id}", status_code=204)
+def delete_scenario(
+    scenario_id: str,
+    user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    row = db.get(Scenario, scenario_id)
+    if row is None:
+        raise HTTPException(status_code=404, detail="Scenario not found")
+    _get_deal(db, user, row.deal_id)
+    db.delete(row)
+    db.flush()
+
+
+@router.post("/scenarios/compare")
+def compare_scenarios(
+    payload: ScenarioCompareRequest,
+    user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+) -> dict[str, Any]:
+    _get_deal(db, user, payload.deal_id)
+    rows = list(
+        db.scalars(
+            select(Scenario).where(
+                Scenario.deal_id == payload.deal_id, Scenario.id.in_(payload.scenario_ids)
+            )
+        ).all()
+    )
+    if len(rows) < 2:
+        raise HTTPException(status_code=404, detail="At least two matching scenarios are required")
+    return {"deal_id": payload.deal_id, "scenarios": [_scenario_dict(s) for s in rows]}
+
+
+def _scenario_dict(s: Scenario) -> dict[str, Any]:
+    return {
+        "id": s.id,
+        "deal_id": s.deal_id,
+        "name": s.name,
+        "description": s.description,
+        "config": s.config,
+        "results": s.results,
+        "parent_id": s.parent_id,
+        "created_at": s.created_at,
+    }
 
 
 def _get_sim(db: Session, user: User, simulation_id: str) -> Simulation:

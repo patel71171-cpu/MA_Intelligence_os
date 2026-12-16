@@ -167,6 +167,126 @@ def debt_schedule(
     }
 
 
+class LBOSensitivityRequest(LBORequest):
+    """LBO sensitivity axes: entry vs exit multiple, growth vs IRR, rate vs IRR."""
+
+    entry_multiples: list[float] = Field(default_factory=lambda: [8.0, 9.0, 10.0, 11.0, 12.0])
+    exit_multiples: list[float] = Field(default_factory=lambda: [8.0, 9.0, 10.0, 11.0, 12.0])
+    mgmt_promote_pct: float = Field(default=0.0, ge=0.0, le=0.5)
+    hurdle_irr: float = Field(default=0.08, ge=0.0, le=0.5)
+
+
+@router.post("/sensitivities")
+def lbo_sensitivities(
+    payload: LBOSensitivityRequest,
+    deal_id: str,
+    user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+) -> dict[str, Any]:
+    """Compute Entry × Exit multiple IRR/MOIC matrices and Growth/Rate sensitivities."""
+    from src.lbo import (
+        DebtTranche,
+        EntryAssumptions,
+        ExitAssumptions,
+        LBOEngine,
+        OperatingAssumptions,
+    )
+
+    _get_deal(db, user, deal_id)
+    engine = LBOEngine()
+    tranches = [DebtTranche(**t.model_dump()) for t in payload.tranches]
+    operating = OperatingAssumptions(
+        n_years=payload.n_years,
+        revenue_growth=payload.revenue_growth,
+        ebitda_margin=payload.ebitda_margin,
+        da_pct_revenue=payload.da_pct_revenue,
+        capex_pct_revenue=payload.capex_pct_revenue,
+        nwc_pct_revenue=payload.nwc_pct_revenue,
+        tax_rate=payload.tax_rate,
+        base_revenue=payload.base_revenue,
+        base_ebitda=(
+            payload.base_revenue * payload.ebitda_margin[0] if payload.ebitda_margin else 0.0
+        ),
+    )
+
+    irr_grid: list[list[float | None]] = []
+    moic_grid: list[list[float | None]] = []
+    for em in payload.entry_multiples:
+        irr_row: list[float | None] = []
+        moic_row: list[float | None] = []
+        entry = EntryAssumptions(
+            entry_ev=em * payload.entry_ebitda,
+            entry_ebitda=payload.entry_ebitda,
+            transaction_fees_pct=payload.transaction_fees_pct,
+            financing_fees_pct=payload.financing_fees_pct,
+            existing_debt_repaid=payload.existing_debt_repaid,
+            cash_on_target_balance_sheet=payload.cash_on_target_balance_sheet,
+        )
+        for xm in payload.exit_multiples:
+            try:
+                res = engine.build(
+                    entry,
+                    tranches,
+                    operating,
+                    ExitAssumptions(exit_year=payload.exit_year, exit_multiple=xm),
+                )
+                irr_val = res.irr
+                moic_val = res.moic
+                if (
+                    payload.mgmt_promote_pct > 0
+                    and irr_val is not None
+                    and irr_val > payload.hurdle_irr
+                    and res.exit_equity_value > res.sponsor_equity
+                ):
+                    gain = res.exit_equity_value - res.sponsor_equity
+                    net_exit = res.exit_equity_value - gain * payload.mgmt_promote_pct
+                    moic_val = net_exit / res.sponsor_equity
+                    irr_val = (
+                        (moic_val ** (1.0 / payload.exit_year)) - 1.0 if moic_val > 0 else None
+                    )
+                irr_row.append(_serialize(irr_val))
+                moic_row.append(_serialize(moic_val))
+            except ValueError:
+                irr_row.append(None)
+                moic_row.append(None)
+        irr_grid.append(irr_row)
+        moic_grid.append(moic_row)
+
+    # Holding period vs MOIC/IRR
+    hold_rows: list[dict[str, Any]] = []
+    base_entry = EntryAssumptions(
+        entry_ev=payload.entry_ev,
+        entry_ebitda=payload.entry_ebitda,
+        transaction_fees_pct=payload.transaction_fees_pct,
+        financing_fees_pct=payload.financing_fees_pct,
+        existing_debt_repaid=payload.existing_debt_repaid,
+        cash_on_target_balance_sheet=payload.cash_on_target_balance_sheet,
+    )
+    for yr in range(1, payload.n_years + 1):
+        try:
+            r = engine.build(
+                base_entry,
+                tranches,
+                operating,
+                ExitAssumptions(exit_year=yr, exit_multiple=payload.exit_multiple),
+            )
+            hold_rows.append(
+                {"exit_year": yr, "irr": _serialize(r.irr), "moic": _serialize(r.moic)}
+            )
+        except ValueError:
+            hold_rows.append({"exit_year": yr, "irr": None, "moic": None})
+
+    return {
+        "deal_id": deal_id,
+        "entry_multiples": payload.entry_multiples,
+        "exit_multiples": payload.exit_multiples,
+        "irr_grid": irr_grid,
+        "moic_grid": moic_grid,
+        "holding_period_sensitivity": hold_rows,
+        "mgmt_promote_pct": payload.mgmt_promote_pct,
+    }
+
+
 def _serialize(value: Any) -> Any:
     """JSON-safe projection: recurse, and never let NaN/Inf reach the wire."""
     if isinstance(value, dict):

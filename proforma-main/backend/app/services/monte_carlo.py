@@ -587,3 +587,98 @@ def _percentile_of(spec: dict[str, Any], q: float) -> float:
     a = 1.0 + 4.0 * (mean - low) / spread
     b = 1.0 + 4.0 * (high - mean) / spread
     return float(low + stats.beta.ppf(q, a, b) * spread)
+
+
+def realized_correlation_matrix(
+    *,
+    seed: int,
+    n_sims: int,
+    distributions: dict[str, Any],
+    correlation: dict[str, dict[str, float]] | None,
+) -> dict[str, Any]:
+    """Return variable names, configured correlation matrix, and realized sample correlation."""
+    if not distributions:
+        raise SimulationError("at least one distribution must be configured")
+    names = list(distributions.keys())
+    rng = np.random.default_rng(int(seed))
+    draws = np.vstack([_sample_one(rng, distributions[name], n_sims) for name in names])
+    configured = _validate_correlation(correlation, names) if correlation else np.eye(len(names))
+    if correlation:
+        draws = _apply_correlation(draws, configured)
+    if len(names) == 1:
+        realized = np.array([[1.0]])
+    else:
+        realized = np.corrcoef(draws)
+        realized = np.nan_to_num(realized, nan=0.0)
+    return {
+        "variables": names,
+        "configured_matrix": [[float(x) for x in row] for row in configured],
+        "realized_matrix": [[float(x) for x in row] for row in realized],
+    }
+
+
+def reverse_stress_test(
+    *,
+    model_kind: str,
+    variable: str,
+    target_metric: str,
+    threshold: float,
+    low: float,
+    high: float,
+    base_inputs: dict[str, Any],
+) -> dict[str, Any]:
+    """Solve deterministically via bisection for the value of ``variable`` in
+    ``[low, high]`` where ``target_metric`` equals ``threshold``.
+    """
+    if low >= high:
+        raise SimulationError("reverse stress requires low < high")
+
+    def _eval_at(x: float) -> float:
+        out = _evaluate({variable: np.array([x])}, base_inputs, model_kind)
+        if target_metric not in out:
+            raise SimulationError(
+                f"Metric {target_metric!r} was not produced by model_kind={model_kind!r}"
+            )
+        val = float(np.asarray(out[target_metric]).ravel()[0])
+        if not np.isfinite(val):
+            raise SimulationError(
+                f"Metric {target_metric!r} evaluated to non-finite at {variable}={x}"
+            )
+        return val
+
+    y_lo = _eval_at(low) - threshold
+    y_hi = _eval_at(high) - threshold
+    bracketed = (y_lo == 0.0) or (y_hi == 0.0) or (y_lo * y_hi < 0.0)
+
+    solved_x: float | None = None
+    solved_y: float | None = None
+    if bracketed:
+        a, b = low, high
+        fa = y_lo
+        for _ in range(80):
+            mid = 0.5 * (a + b)
+            fm = _eval_at(mid) - threshold
+            if abs(fm) < 1e-9 or (b - a) < 1e-9:
+                solved_x = mid
+                solved_y = fm + threshold
+                break
+            if fa * fm <= 0.0:
+                b = mid
+            else:
+                a, fa = mid, fm
+        if solved_x is None:
+            solved_x = 0.5 * (a + b)
+            solved_y = _eval_at(solved_x)
+
+    return {
+        "variable": variable,
+        "target_metric": target_metric,
+        "threshold": threshold,
+        "low": low,
+        "high": high,
+        "metric_at_low": y_lo + threshold,
+        "metric_at_high": y_hi + threshold,
+        "bracketed": bracketed,
+        "breakeven_value": solved_x,
+        "metric_at_breakeven": solved_y,
+    }

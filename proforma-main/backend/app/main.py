@@ -47,6 +47,8 @@ def create_app() -> FastAPI:
     )
 
     from backend.app.api import (
+        ai,
+        audit,
         auth,
         companies,
         comparison,
@@ -62,6 +64,8 @@ def create_app() -> FastAPI:
     prefix = "/api/v1"
     app.include_router(health.router, prefix=prefix)
     app.include_router(auth.router, prefix=prefix)
+    app.include_router(ai.router, prefix=prefix)
+    app.include_router(audit.router, prefix=prefix)
     app.include_router(companies.router, prefix=prefix)
     app.include_router(deals.router, prefix=prefix)
     app.include_router(valuation.router, prefix=prefix)

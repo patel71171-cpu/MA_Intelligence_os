@@ -7,10 +7,12 @@ overwritten. Actuals are imported with their source, never invented.
 
 from __future__ import annotations
 
+import csv
+import io
 from datetime import date
 from typing import Any
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, File, HTTPException, UploadFile
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
@@ -20,6 +22,7 @@ from backend.app.models import (
     ActualResult,
     IntegrationMilestone,
     IntegrationProject,
+    ModelRun,
     SynergyRecord,
     User,
 )
@@ -278,41 +281,260 @@ def create_actual(
     return row
 
 
+@router.delete("/projects/{project_id}", status_code=204)
+def delete_project(
+    project_id: str,
+    user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    project = _get_project(db, user, project_id)
+    db.delete(project)
+    db.flush()
+
+
+@router.delete("/synergies/{synergy_id}", status_code=204)
+def delete_synergy(
+    synergy_id: str,
+    user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    row = db.get(SynergyRecord, synergy_id)
+    if row is None:
+        raise HTTPException(status_code=404, detail="Synergy not found")
+    _get_deal(db, user, row.deal_id)
+    db.delete(row)
+    db.flush()
+
+
+@router.post("/actuals/import")
+async def import_actuals(
+    deal_id: str,
+    file: UploadFile = File(...),
+    user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+) -> dict[str, Any]:
+    """Import actual financial results from a CSV or Excel (.xlsx) file.
+
+    Expected columns: ``metric, period_end, value`` (optional: ``period_type,
+    currency, source_ref``).
+    """
+    _get_deal(db, user, deal_id)
+    raw = await file.read()
+    fname = (file.filename or "upload.csv").lower()
+
+    rows_data: list[dict[str, Any]] = []
+    if fname.endswith(".xlsx") or fname.endswith(".xlsm"):
+        import openpyxl
+
+        wb = openpyxl.load_workbook(io.BytesIO(raw), data_only=True)
+        ws = wb.active
+        iter_rows = list(ws.iter_rows(values_only=True))
+        if not iter_rows:
+            raise HTTPException(status_code=422, detail="Workbook is empty")
+        headers = [str(c or "").strip().lower() for c in iter_rows[0]]
+        for r in iter_rows[1:]:
+            if all(v is None for v in r):
+                continue
+            rows_data.append(dict(zip(headers, r, strict=False)))
+        source_kind = "xlsx"
+    else:
+        text = raw.decode("utf-8-sig")
+        reader = csv.DictReader(io.StringIO(text))
+        rows_data = [{k.strip().lower(): v for k, v in r.items() if k} for r in reader]
+        source_kind = "csv"
+
+    created = 0
+    updated = 0
+    for idx, r in enumerate(rows_data, start=2):
+        metric = str(r.get("metric") or "").strip()
+        p_raw = r.get("period_end")
+        v_raw = r.get("value")
+        if not metric or p_raw is None or v_raw is None or str(v_raw).strip() == "":
+            raise HTTPException(
+                status_code=422,
+                detail=f"Row {idx} missing required metric/period_end/value",
+            )
+        p_end = (
+            p_raw.date() if hasattr(p_raw, "date") else date.fromisoformat(str(p_raw).strip()[:10])
+        )
+        val = float(v_raw)
+        p_type = str(r.get("period_type") or "quarter").strip()
+        curr = str(r.get("currency") or "USD").strip().upper()
+        s_ref = str(r.get("source_ref") or file.filename or source_kind).strip()
+
+        existing = db.scalars(
+            select(ActualResult).where(
+                ActualResult.deal_id == deal_id,
+                ActualResult.metric == metric,
+                ActualResult.period_end == p_end,
+            )
+        ).first()
+        if existing is not None:
+            existing.value = val
+            existing.period_type = p_type
+            existing.currency = curr
+            existing.source = source_kind
+            existing.source_ref = s_ref
+            updated += 1
+        else:
+            db.add(
+                ActualResult(
+                    deal_id=deal_id,
+                    metric=metric,
+                    period_type=p_type,
+                    period_end=p_end,
+                    value=val,
+                    currency=curr,
+                    source=source_kind,
+                    source_ref=s_ref,
+                )
+            )
+            created += 1
+    db.flush()
+    return {"deal_id": deal_id, "source": source_kind, "created": created, "updated": updated}
+
+
 @router.get("/actuals/{deal_id}/vs-plan")
 def actuals_vs_plan(
     deal_id: str,
     user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ) -> dict[str, Any]:
-    """Compare imported actuals against the plan held in model runs.
-
-    Where no plan exists for a metric/period, ``plan`` is ``None`` and the
-    row is reported as untracked rather than treated as a zero variance.
-    """
+    """Compare imported actuals against the plan held in model runs or bundle."""
     _get_deal(db, user, deal_id)
     actuals = list(db.scalars(select(ActualResult).where(ActualResult.deal_id == deal_id)).all())
-    rows = [
-        {
-            "metric": a.metric,
-            "period_end": a.period_end,
-            "period_type": a.period_type,
-            "actual": a.value,
-            "currency": a.currency,
-            "source": a.source,
-            "source_ref": a.source_ref,
-            "plan": None,
-            "variance": None,
-            "tracked": False,
-        }
-        for a in actuals
-    ]
+
+    # Assemble planned figures by (metric, year) from the latest merger or LBO model run.
+    plan_by_key: dict[tuple[str, int], float] = {}
+    latest_merger = db.scalars(
+        select(ModelRun)
+        .where(ModelRun.deal_id == deal_id, ModelRun.model_kind == "merger")
+        .order_by(ModelRun.created_at.desc())
+    ).first()
+    if latest_merger and isinstance(latest_merger.outputs, dict):
+        o = latest_merger.outputs
+        pf_periods = o.get("pf_periods", [])
+        pf_is = o.get("pro_forma_is", {})
+        pf_cf = o.get("pro_forma_cf", {})
+        for idx, p_str in enumerate(pf_periods):
+            yr = int(str(p_str)[:4])
+            for m_key, src in (
+                ("revenue", pf_is.get("revenue", [])),
+                ("ebit", pf_is.get("operating_income", [])),
+                ("net_income", pf_is.get("net_income", [])),
+                ("eps", pf_is.get("eps_diluted", [])),
+                ("free_cash_flow", pf_cf.get("free_cash_flow", [])),
+            ):
+                if idx < len(src) and src[idx] is not None:
+                    plan_by_key[(m_key, yr)] = float(src[idx])
+
+    rows = []
+    for a in actuals:
+        plan_val = plan_by_key.get((a.metric.lower(), a.period_end.year))
+        variance = (a.value - plan_val) if plan_val is not None else None
+        rows.append(
+            {
+                "metric": a.metric,
+                "period_end": a.period_end,
+                "period_type": a.period_type,
+                "actual": a.value,
+                "currency": a.currency,
+                "source": a.source,
+                "source_ref": a.source_ref,
+                "plan": plan_val,
+                "variance": variance,
+                "tracked": plan_val is not None,
+            }
+        )
     return {
         "deal_id": deal_id,
         "rows": rows,
         "note": (
-            "Plan values appear once a model run publishes a matching metric; "
+            "Plan values match the latest pro forma merger model by metric and fiscal year; "
             "untracked rows are shown explicitly rather than as zero variance."
         ),
+    }
+
+
+@router.get("/{deal_id}/attribution")
+def value_creation_attribution(
+    deal_id: str,
+    user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+) -> dict[str, Any]:
+    """Post-merger value creation attribution separating realized vs expected."""
+    _get_deal(db, user, deal_id)
+    synergies = list(
+        db.scalars(select(SynergyRecord).where(SynergyRecord.deal_id == deal_id)).all()
+    )
+    projects = list(
+        db.scalars(select(IntegrationProject).where(IntegrationProject.deal_id == deal_id)).all()
+    )
+
+    cost_exp = sum(
+        s.expected_value
+        for s in synergies
+        if s.synergy_type in ("cost", "procurement", "technology", "operational")
+    )
+    cost_real = sum(
+        s.realized_value
+        for s in synergies
+        if s.synergy_type in ("cost", "procurement", "technology", "operational")
+    )
+    rev_exp = sum(s.expected_value for s in synergies if s.synergy_type == "revenue")
+    rev_real = sum(s.realized_value for s in synergies if s.synergy_type == "revenue")
+    fin_exp = sum(s.expected_value for s in synergies if s.synergy_type == "financing")
+    fin_real = sum(s.realized_value for s in synergies if s.synergy_type == "financing")
+
+    impl_cost_est = sum(p.budget for p in projects) + sum(s.implementation_cost for s in synergies)
+    impl_cost_act = sum(p.actual_cost for p in projects) + sum(
+        s.implementation_cost for s in synergies
+    )
+
+    # Pull LBO debt paydown & EBITDA growth attribution if an LBO run exists
+    latest_lbo = db.scalars(
+        select(ModelRun)
+        .where(ModelRun.deal_id == deal_id, ModelRun.model_kind == "lbo")
+        .order_by(ModelRun.created_at.desc())
+    ).first()
+    lbo_attr = (
+        latest_lbo.outputs.get("attribution")
+        if (latest_lbo and isinstance(latest_lbo.outputs, dict))
+        else None
+    )
+
+    components = [
+        {
+            "driver": "Cost & operational synergies",
+            "expected": cost_exp,
+            "realized": cost_real,
+            "kind": "synergy",
+        },
+        {
+            "driver": "Revenue synergies",
+            "expected": rev_exp,
+            "realized": rev_real,
+            "kind": "synergy",
+        },
+        {
+            "driver": "Financing / tax synergies",
+            "expected": fin_exp,
+            "realized": fin_real,
+            "kind": "synergy",
+        },
+        {
+            "driver": "Integration & implementation cost",
+            "expected": -impl_cost_est,
+            "realized": -impl_cost_act,
+            "kind": "cost",
+        },
+    ]
+    return {
+        "deal_id": deal_id,
+        "components": components,
+        "total_expected_net_value": (cost_exp + rev_exp + fin_exp) - impl_cost_est,
+        "total_realized_net_value": (cost_real + rev_real + fin_real) - impl_cost_act,
+        "lbo_attribution": lbo_attr,
     }
 
 

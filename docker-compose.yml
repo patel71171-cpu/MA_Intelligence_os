@@ -1,0 +1,47 @@
+services:
+  postgres:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB:-ma_intel}
+      POSTGRES_USER: ${POSTGRES_USER:-ma_intel}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-ma_intel_dev_pw}
+    ports:
+      - "5432:5432"
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-ma_intel}"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+  backend:
+    build:
+      context: ./proforma-main
+      dockerfile: Dockerfile
+    environment:
+      APP_ENV: ${APP_ENV:-production}
+      DATABASE_URL: postgresql+psycopg://${POSTGRES_USER:-ma_intel}:${POSTGRES_PASSWORD:-ma_intel_dev_pw}@postgres:5432/${POSTGRES_DB:-ma_intel}
+      JWT_SECRET: ${JWT_SECRET:-change-me-in-production}
+      PROFORMA_OFFLINE: ${PROFORMA_OFFLINE:-1}
+      AI_PROVIDER: ${AI_PROVIDER:-none}
+      AI_API_KEY: ${AI_API_KEY:-}
+      AI_MODEL: ${AI_MODEL:-}
+      CORS_ORIGINS: http://localhost:5173,http://localhost:8080,http://localhost
+    ports:
+      - "8000:8000"
+    depends_on:
+      postgres:
+        condition: service_healthy
+
+  frontend:
+    build:
+      context: ./frontend
+      dockerfile: Dockerfile
+    ports:
+      - "8080:80"
+    depends_on:
+      - backend
+
+volumes:
+  pgdata:

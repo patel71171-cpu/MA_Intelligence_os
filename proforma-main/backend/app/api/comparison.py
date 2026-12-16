@@ -10,7 +10,8 @@ from __future__ import annotations
 
 from typing import Any
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Query
+from fastapi.responses import PlainTextResponse
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 from src.ranking import DealMetrics, RankingEngine
@@ -209,6 +210,101 @@ def list_rankings(
     ]
 
 
+@router.get("/matrix")
+def comparison_matrix(
+    workspace_id: str,
+    deal_ids: str | None = Query(None, description="Comma-separated deal IDs"),
+    user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+) -> dict[str, Any]:
+    """Side-by-side comparison matrix across 18 institutional metrics."""
+    require_workspace(db, user, workspace_id)
+    stmt = select(Deal).where(Deal.workspace_id == workspace_id)
+    if deal_ids:
+        ids = [d.strip() for d in deal_ids.split(",") if d.strip()]
+        stmt = stmt.where(Deal.id.in_(ids))
+    deals = list(db.scalars(stmt.order_by(Deal.name)).all())
+
+    metric_defs = [
+        ("enterprise_value", "Enterprise Value", "currency"),
+        ("equity_value", "Equity Value", "currency"),
+        ("revenue", "Revenue", "currency"),
+        ("ebitda", "EBITDA", "currency"),
+        ("ebitda_margin", "EBITDA Margin", "percent"),
+        ("revenue_growth", "Revenue Growth", "percent"),
+        ("ev_ebitda", "EV / EBITDA", "multiple"),
+        ("ev_revenue", "EV / Revenue", "multiple"),
+        ("acquisition_premium", "Acquisition Premium", "percent"),
+        ("eps_accretion", "Year-1 EPS Accretion", "percent"),
+        ("expected_irr", "Expected IRR", "percent"),
+        ("moic", "MOIC", "multiple"),
+        ("synergy_potential", "Synergy Potential", "currency"),
+        ("financing_requirement", "Financing Requirement", "currency"),
+        ("integration_score", "Integration Complexity (0-10)", "score"),
+        ("regulatory_score", "Regulatory Risk (0-10)", "score"),
+        ("downside_risk", "Downside Risk (VaR 95%)", "currency"),
+        ("probability_positive_npv", "P(Positive NPV)", "percent"),
+    ]
+
+    deal_cols = []
+    for d in deals:
+        dm = _deal_metrics(db, d)
+        deal_cols.append(
+            {
+                "deal_id": d.id,
+                "name": d.name,
+                "mode": d.mode,
+                "stage": d.stage,
+                "currency": d.currency,
+                "metrics": {key: dm.metrics.get(key) for key, _, _ in metric_defs},
+            }
+        )
+
+    currencies = sorted({d.currency for d in deals})
+    return {
+        "workspace_id": workspace_id,
+        "currencies": currencies,
+        "currency_warning": (
+            f"Multiple currencies present ({', '.join(currencies)}); currency metrics are not directly comparable."
+            if len(currencies) > 1
+            else None
+        ),
+        "metric_definitions": [
+            {"key": k, "label": lbl, "unit": unit} for k, lbl, unit in metric_defs
+        ],
+        "deals": deal_cols,
+    }
+
+
+@router.get("/export")
+def export_comparison_csv(
+    workspace_id: str,
+    deal_ids: str | None = None,
+    user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    """Downloadable side-by-side comparison matrix as CSV."""
+    import csv
+    import io
+
+    matrix = comparison_matrix(workspace_id=workspace_id, deal_ids=deal_ids, user=user, db=db)
+    buf = io.StringIO()
+    writer = csv.writer(buf)
+    deals = matrix["deals"]
+    writer.writerow(["Metric", "Unit"] + [f"{d['name']} ({d['currency']})" for d in deals])
+    for m in matrix["metric_definitions"]:
+        row = [m["label"], m["unit"]]
+        for d in deals:
+            v = d["metrics"].get(m["key"])
+            row.append("" if v is None else v)
+        writer.writerow(row)
+    return PlainTextResponse(
+        content=buf.getvalue(),
+        media_type="text/csv",
+        headers={"Content-Disposition": 'attachment; filename="multi_deal_comparison.csv"'},
+    )
+
+
 # ---------------------------------------------------------------------------
 # Metric assembly
 # ---------------------------------------------------------------------------
@@ -250,6 +346,7 @@ def _deal_metrics(db: Session, deal: Deal) -> DealMetrics:
         "integration_score",
         "regulatory_score",
         "expected_irr",
+        "moic",
         "probability_positive_npv",
         "eps_accretion",
         "acquisition_premium",
@@ -260,6 +357,11 @@ def _deal_metrics(db: Session, deal: Deal) -> DealMetrics:
         "ebitda_margin",
         "revenue_growth",
         "ebitda",
+        "revenue",
+        "enterprise_value",
+        "equity_value",
+        "synergy_potential",
+        "downside_risk",
     ):
         metrics[key] = as_num(assumptions[key].value) if key in assumptions else None
 
@@ -270,13 +372,24 @@ def _deal_metrics(db: Session, deal: Deal) -> DealMetrics:
         "acquisition_premium",
         "eps_accretion",
         "expected_irr",
+        "moic",
         "ebitda_margin",
         "revenue_growth",
         "ebitda",
+        "revenue",
         "debt_ebitda",
+        "enterprise_value",
+        "equity_value",
     ):
         if metrics.get(key) is None and key in outputs:
             metrics[key] = as_num(outputs[key])
+    # Map LBO outputs (`irr`, `entry_ev`, `debt_funded`) if present
+    if metrics.get("expected_irr") is None and "irr" in outputs:
+        metrics["expected_irr"] = as_num(outputs["irr"])
+    if metrics.get("enterprise_value") is None and "entry_ev" in outputs:
+        metrics["enterprise_value"] = as_num(outputs["entry_ev"])
+    if metrics.get("financing_requirement") is None and "debt_funded" in outputs:
+        metrics["financing_requirement"] = as_num(outputs["debt_funded"])
 
     return DealMetrics(
         deal_id=deal.id,

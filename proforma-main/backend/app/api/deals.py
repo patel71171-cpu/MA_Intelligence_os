@@ -5,6 +5,7 @@ from __future__ import annotations
 from typing import Any
 
 from fastapi import APIRouter, Depends, HTTPException
+from pydantic import BaseModel, Field
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
@@ -281,7 +282,11 @@ def get_bundle(
 
     if deal.mode == "historical":
         try:
-            bundle = build_historical_bundle(precedents_csv="data/curated/precedents_software.csv")
+            bundle = build_historical_bundle(
+                precedents_csv="data/curated/precedents_software.csv",
+                acquirer_ticker=deal.acquirer_ticker,
+                target_ticker=deal.target_ticker,
+            )
         except EngineUnavailable as exc:
             raise HTTPException(status_code=503, detail=str(exc)) from exc
         summary = summarize_bundle(bundle)
@@ -311,6 +316,98 @@ def get_bundle(
         else None,
         "bundle": None,
         "invariants": None,
+    }
+
+
+class MergerRunRequest(BaseModel):
+    """User-editable transaction structure, financing, PPA, and synergy inputs."""
+
+    cash_per_share: float | None = Field(default=None, ge=0)
+    exchange_ratio: float | None = Field(default=None, ge=0)
+    reference_acquirer_price: float | None = Field(default=None, gt=0)
+    premium_reference_price: float | None = Field(default=None, gt=0)
+    target_shares: float | None = Field(default=None, gt=0)
+    new_debt: float | None = Field(default=None, ge=0)
+    new_debt_rate: float | None = Field(default=None, ge=0, le=1)
+    cash_on_hand_used: float | None = Field(default=None, ge=0)
+    foregone_cash_yield: float | None = Field(default=None, ge=0, le=1)
+    advisory_fees: float | None = Field(default=None, ge=0)
+    financing_fees: float | None = Field(default=None, ge=0)
+    intangible_step_up: float | None = Field(default=None, ge=0)
+    intangible_life_years: int | None = Field(default=None, ge=1, le=50)
+    ppe_step_up: float | None = Field(default=None, ge=0)
+    ppe_life_years: int | None = Field(default=None, ge=1, le=50)
+    dtl_rate: float | None = Field(default=None, ge=0, le=1)
+    marginal_tax_rate: float | None = Field(default=None, ge=0, le=1)
+    refinanced_target_debt: float | None = Field(default=None, ge=0)
+    synergy_name: str = "Analyst scenario"
+    synergy_run_rate: float = Field(default=250_000_000.0, ge=0)
+    synergy_phase_in: list[float] | None = None
+
+    # Optional hypothetical standalone financials (used when deal.mode == 'hypothetical')
+    acq_revenue: float | None = Field(default=None, gt=0)
+    acq_ebit_margin: float | None = None
+    acq_growth: float | None = None
+    acq_cash: float | None = None
+    acq_debt: float | None = None
+    acq_equity: float | None = None
+    acq_goodwill: float | None = None
+    acq_shares: float | None = Field(default=None, gt=0)
+
+    tgt_revenue: float | None = Field(default=None, gt=0)
+    tgt_ebit_margin: float | None = None
+    tgt_growth: float | None = None
+    tgt_cash: float | None = None
+    tgt_debt: float | None = None
+    tgt_equity: float | None = None
+    tgt_goodwill: float | None = None
+    tgt_shares: float | None = Field(default=None, gt=0)
+
+
+@router.post("/{deal_id}/merger/run")
+def run_merger_model(
+    deal_id: str,
+    payload: MergerRunRequest,
+    user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+) -> dict[str, Any]:
+    """Run the deterministic merger model with editable consideration, financing,
+    PPA, and synergy assumptions (works for both historical and hypothetical deals).
+    """
+    from backend.app.engine_bridge import EngineUnavailable, run_editable_merger
+
+    deal = _get_deal(db, user, deal_id)
+    params = {k: v for k, v in payload.model_dump().items() if v is not None}
+    try:
+        result = run_editable_merger(
+            deal_mode=deal.mode,
+            acquirer_ticker=deal.acquirer_ticker,
+            target_ticker=deal.target_ticker,
+            params=params,
+        )
+    except EngineUnavailable as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+    inv = result.get("invariants", {})
+    passed = all(bool(v) for v in inv.values()) if inv else True
+    run = ModelRun(
+        deal_id=deal.id,
+        model_kind="merger",
+        model_version=result.get("model_version", "1"),
+        inputs=params,
+        outputs=result,
+        invariants=inv,
+        passed=passed,
+    )
+    db.add(run)
+    db.flush()
+    _audit(db, user, "merger.run", deal.id, {"model_run_id": run.id, "passed": passed})
+    return {
+        "deal_id": deal.id,
+        "model_run": ModelRunOut.model_validate(run).model_dump(mode="json"),
+        "result": result,
     }
 
 

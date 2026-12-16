@@ -1,122 +1,77 @@
-import { useState } from 'react'
-import heroImg from './assets/hero.png'
-import reactLogo from './assets/react.svg'
-import viteLogo from './assets/vite.svg'
-import './App.css'
+import { BrowserRouter, Navigate, Route, Routes } from 'react-router-dom'
+import { AuthProvider, useAuth } from './auth/AuthContext'
+import { WorkspaceProvider } from './workspace/WorkspaceContext'
+import { DealProvider } from './deals/DealContext'
+import { Shell } from './app/Shell'
+import { Spinner } from './components/ui'
 
-function App() {
-  const [count, setCount] = useState(0)
+import { OverviewPage } from './pages/OverviewPage'
+import { DealsPage } from './pages/DealsPage'
+import { ResearchPage } from './pages/ResearchPage'
+import { ValuationPage } from './pages/ValuationPage'
+import { MergerModelPage } from './pages/MergerModelPage'
+import { RiskPage } from './pages/RiskPage'
+import { LboPage } from './pages/LboPage'
+import { IntegrationPage } from './pages/IntegrationPage'
+import { ComparisonPage } from './pages/ComparisonPage'
+import { ReportsPage } from './pages/ReportsPage'
+import { AuditPage } from './pages/AuditPage'
+import { SettingsPage } from './pages/SettingsPage'
+import { LoginPage } from './pages/LoginPage'
 
+function FullScreen({ label }: { label: string }) {
   return (
-    <>
-      <section id="center">
-        <div className="hero">
-          <img src={heroImg} className="base" width="170" height="179" alt="" />
-          <img src={reactLogo} className="framework" alt="React logo" />
-          <img src={viteLogo} className="vite" alt="Vite logo" />
-        </div>
-        <div>
-          <h1>Get started</h1>
-          <p>
-            Edit <code>src/App.tsx</code> and save to test <code>HMR</code>
-          </p>
-        </div>
-        <button
-          type="button"
-          className="counter"
-          onClick={() => setCount((count) => count + 1)}
-        >
-          Count is {count}
-        </button>
-      </section>
-
-      <div className="ticks"></div>
-
-      <section id="next-steps">
-        <div id="docs">
-          <svg className="icon" role="presentation" aria-hidden="true">
-            <use href="/icons.svg#documentation-icon"></use>
-          </svg>
-          <h2>Documentation</h2>
-          <p>Your questions, answered</p>
-          <ul>
-            <li>
-              <a href="https://vite.dev/" target="_blank">
-                <img className="logo" src={viteLogo} alt="" />
-                Explore Vite
-              </a>
-            </li>
-            <li>
-              <a href="https://react.dev/" target="_blank">
-                <img className="button-icon" src={reactLogo} alt="" />
-                Learn more
-              </a>
-            </li>
-          </ul>
-        </div>
-        <div id="social">
-          <svg className="icon" role="presentation" aria-hidden="true">
-            <use href="/icons.svg#social-icon"></use>
-          </svg>
-          <h2>Connect with us</h2>
-          <p>Join the Vite community</p>
-          <ul>
-            <li>
-              <a href="https://github.com/vitejs/vite" target="_blank">
-                <svg
-                  className="button-icon"
-                  role="presentation"
-                  aria-hidden="true"
-                >
-                  <use href="/icons.svg#github-icon"></use>
-                </svg>
-                GitHub
-              </a>
-            </li>
-            <li>
-              <a href="https://chat.vite.dev/" target="_blank">
-                <svg
-                  className="button-icon"
-                  role="presentation"
-                  aria-hidden="true"
-                >
-                  <use href="/icons.svg#discord-icon"></use>
-                </svg>
-                Discord
-              </a>
-            </li>
-            <li>
-              <a href="https://x.com/vite_js" target="_blank">
-                <svg
-                  className="button-icon"
-                  role="presentation"
-                  aria-hidden="true"
-                >
-                  <use href="/icons.svg#x-icon"></use>
-                </svg>
-                X.com
-              </a>
-            </li>
-            <li>
-              <a href="https://bsky.app/profile/vite.dev" target="_blank">
-                <svg
-                  className="button-icon"
-                  role="presentation"
-                  aria-hidden="true"
-                >
-                  <use href="/icons.svg#bluesky-icon"></use>
-                </svg>
-                Bluesky
-              </a>
-            </li>
-          </ul>
-        </div>
-      </section>
-
-      <div className="ticks"></div>
-      <section id="spacer"></section>
-    </>
+    <div className="flex h-full items-center justify-center bg-ink-950">
+      <div className="w-64">
+        <Spinner label={label} />
+      </div>
+    </div>
   )
 }
 
-export default App
+/** Redirects to /login until a session is restored. */
+function Protected() {
+  const { user, loading } = useAuth()
+  if (loading) return <FullScreen label="Restoring session" />
+  if (!user) return <Navigate to="/login" replace />
+  return <Shell />
+}
+
+/** Sends an already-authenticated user away from the login screen. */
+function PublicOnly() {
+  const { user, loading } = useAuth()
+  if (loading) return <FullScreen label="Restoring session" />
+  if (user) return <Navigate to="/" replace />
+  return <LoginPage />
+}
+
+export default function App() {
+  return (
+    <BrowserRouter>
+      <AuthProvider>
+        <WorkspaceProvider>
+          <DealProvider>
+            <Routes>
+              <Route path="/login" element={<PublicOnly />} />
+              <Route element={<Protected />}>
+                <Route path="/" element={<OverviewPage />} />
+                <Route path="/deals" element={<DealsPage />} />
+                <Route path="/research" element={<ResearchPage />} />
+                <Route path="/valuation" element={<ValuationPage />} />
+                <Route path="/merger" element={<MergerModelPage />} />
+                <Route path="/risk" element={<RiskPage />} />
+                <Route path="/lbo" element={<LboPage />} />
+                <Route path="/integration" element={<IntegrationPage />} />
+                <Route path="/comparison" element={<ComparisonPage />} />
+                <Route path="/reports" element={<ReportsPage />} />
+                <Route path="/audit" element={<AuditPage />} />
+                <Route path="/settings" element={<SettingsPage />} />
+              </Route>
+              <Route path="*" element={<Navigate to="/" replace />} />
+            </Routes>
+          </DealProvider>
+        </WorkspaceProvider>
+      </AuthProvider>
+    </BrowserRouter>
+  )
+}
