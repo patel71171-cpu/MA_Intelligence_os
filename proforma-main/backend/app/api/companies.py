@@ -189,8 +189,11 @@ def ingest_company_data(
     filing_by_acc: dict[str, Filing] = {}
     try:
         filings_list = provider.filings(ref)
-    except Exception:
-        filings_list = []
+    except Exception as exc:
+        raise HTTPException(
+            status_code=502,
+            detail=f"Filing index unavailable for {company.ticker!r}: {exc}",
+        ) from exc
 
     for fref in filings_list[:60]:
         if fref.accession in filing_by_acc:

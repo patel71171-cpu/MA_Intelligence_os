@@ -21,3 +21,6 @@ out/*
 *.swp
 .idea/
 .vscode/
+
+# --- Local database ---
+*.db

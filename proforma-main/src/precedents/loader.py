@@ -38,10 +38,10 @@ from src.interfaces import PrecedentTransaction
 # in the CSV (e.g. premium_pct) is read opportunistically or ignored.
 _REQUIRED_COLUMNS = ("date", "acquirer", "target", "ev", "ev_revenue", "ev_ebitda", "source")
 
-# Metrics summary_stats reports on, in order. ev_revenue/ev_ebitda are always
-# candidates; premium_pct is included only if the rows carry it ("if present"),
-# so the loader stays useful for a CSV that adds a premium column later.
-_STAT_METRICS = ("ev_revenue", "ev_ebitda", "premium_pct")
+# Metrics summary_stats reports on, in order. Summary statistics stay scoped to
+# the valuation multiples: premium_pct is carried per transaction (for the API's
+# premiums-paid table) but is intentionally not aggregated into this block.
+_STAT_METRICS = ("ev_revenue", "ev_ebitda")
 
 
 def _parse_optional_float(raw: str | None) -> float | None:
@@ -77,6 +77,7 @@ def load_precedents(csv_path: str) -> list[PrecedentTransaction]:
                     ev_revenue=_parse_optional_float(row.get("ev_revenue")),
                     ev_ebitda=_parse_optional_float(row.get("ev_ebitda")),
                     source=row["source"].strip(),
+                    premium_pct=_parse_optional_float(row.get("premium_pct")),
                 )
             )
     return out
@@ -95,9 +96,10 @@ def _stats(values: list[float]) -> dict[str, float]:
 def summary_stats(precedents: list[PrecedentTransaction]) -> dict[str, dict[str, float]]:
     """median/mean/min/max per multiple across the precedent set, skipping None.
 
-    Reports ``ev_revenue`` and ``ev_ebitda`` (and ``premium_pct`` when the
-    records carry it). A metric with no present values across the set is
-    omitted entirely rather than reported as an empty/zero block.
+    Reports ``ev_revenue`` and ``ev_ebitda``. ``premium_pct`` is exposed per
+    transaction rather than in these aggregate multiples. A metric with no
+    present values across the set is omitted entirely rather than reported as
+    an empty/zero block.
     """
     out: dict[str, dict[str, float]] = {}
     for metric in _STAT_METRICS:

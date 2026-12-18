@@ -6,6 +6,31 @@ An institutional-grade M&A, investment banking, private equity, and quantitative
 
 ---
 
+## Terminal Screenshots
+
+### Executive M&A Terminal (`OVRV <GO>`)
+![Executive M&A Terminal](docs/screenshots/overview.png)
+
+### Merger Model & Pro Forma Engine (`MRGR <GO>`)
+![Merger Model](docs/screenshots/merger.png)
+
+### Valuation & Fairness Range (`VALN <GO>`)
+![Valuation & Fairness Range](docs/screenshots/valuation.png)
+
+### Private Equity LBO Simulator (`LBO <GO>`)
+![LBO Simulator](docs/screenshots/lbo.png)
+
+### Monte Carlo Risk & Sensitivity (`RISK <GO>`)
+![Monte Carlo Risk](docs/screenshots/risk.png)
+
+### Company Research & SEC Filings (`RSRCH <GO>`)
+![Company Research](docs/screenshots/research.png)
+
+### Multi-Deal Comparison & Ranking (`COMP <GO>`)
+![Multi-Deal Comparison](docs/screenshots/comparison.png)
+
+---
+
 ## Core Modules
 
 1. **M&A Decision Intelligence & Financial Modelling**: SEC EDGAR / XBRL ingestion, extensible jurisdiction providers (`IndiaProvider` / `GenericProvider` stubs), 3-statement historicals, 14+ derived financial ratios, quality red-flag detection, DCF, Comparable Companies, Precedent Transactions, Reverse DCF, Valuation Football Field, editable Merger Model (all-cash, all-stock, debt-financed, hybrid), Pro Forma IS/BS/CF, Accretion/Dilution, and Evidence-Grounded AI Research Assistant.

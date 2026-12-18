@@ -80,7 +80,7 @@ export function SettingsPage() {
         <KpiTile
           label="Engine"
           value={health.data?.financial_engine ?? '—'}
-          sub={health.data?.offline_mode ? 'offline fixtures' : 'live data providers'}
+          sub={health.data?.offline_mode ? 'offline/cached data mode' : 'live provider mode'}
         />
       </Grid>
 

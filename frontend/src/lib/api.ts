@@ -13,36 +13,34 @@
 const ACCESS_KEY = 'ma_access'
 const REFRESH_KEY = 'ma_refresh'
 
+function formatApiErrorDetail(status: number, detail: unknown): string {
+  if (typeof detail === 'string') return detail
+  if (Array.isArray(detail)) {
+    return detail
+      .map((e) => {
+        const item = e as { loc?: unknown[]; msg?: string }
+        const path = Array.isArray(item.loc)
+          ? item.loc.filter((p) => p !== 'body').join('.')
+          : ''
+        return path ? `${path}: ${item.msg ?? 'invalid'}` : (item.msg ?? 'invalid')
+      })
+      .join('; ')
+  }
+  if (detail && typeof detail === 'object' && 'detail' in detail) {
+    return formatApiErrorDetail(status, (detail as { detail: unknown }).detail)
+  }
+  return `HTTP ${status}`
+}
+
 export class ApiError extends Error {
   readonly status: number
   readonly detail: unknown
 
   constructor(status: number, detail: unknown) {
-    super(typeof detail === 'string' ? detail : JSON.stringify(detail))
+    super(formatApiErrorDetail(status, detail))
     this.name = 'ApiError'
     this.status = status
     this.detail = detail
-  }
-
-  /** Human-readable message, unwrapping FastAPI's validation error shape. */
-  get message(): string {
-    const d = this.detail
-    if (typeof d === 'string') return d
-    if (Array.isArray(d)) {
-      return d
-        .map((e) => {
-          const item = e as { loc?: unknown[]; msg?: string }
-          const path = Array.isArray(item.loc)
-            ? item.loc.filter((p) => p !== 'body').join('.')
-            : ''
-          return path ? `${path}: ${item.msg ?? 'invalid'}` : (item.msg ?? 'invalid')
-        })
-        .join('; ')
-    }
-    if (d && typeof d === 'object' && 'detail' in d) {
-      return String((d as { detail: unknown }).detail)
-    }
-    return this.statusText ?? 'Request failed'
   }
 
   get statusText(): string {

@@ -496,7 +496,7 @@ def list_precedents(
                 "ev": r.ev,
                 "ev_revenue": r.ev_revenue,
                 "ev_ebitda": r.ev_ebitda,
-                "premium_pct": r.premium_pct,
+                "premium_pct": getattr(r, "premium_pct", None),
                 "source": r.source,
             }
             for r in rows

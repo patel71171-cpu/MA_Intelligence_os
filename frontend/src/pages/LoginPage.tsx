@@ -116,8 +116,8 @@ export function LoginPage() {
 
         <div className="mt-4">
           <NoticeBar>
-            This deployment runs with demo fixtures for the Synopsys/ANSYS and Cisco/Splunk cases. Fixture-derived
-            figures are labelled; they are not live market data.
+            Live SEC EDGAR ingestion is available for US public companies. Committed benchmark cases
+            (Synopsys/ANSYS, Cisco/Splunk) are included for full-model validation; every figure is source-labeled.
           </NoticeBar>
         </div>
       </div>

@@ -14,6 +14,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Protocol, runtime_checkable
 
+from src.edgar.client import EdgarClient
 from src.edgar.filings import FilingRef, list_filings
 from src.edgar.normalize import load_normalized_facts
 from src.schema import CompanyMeta, NormalizedFacts
@@ -87,17 +88,26 @@ class SecEdgarProvider:
         return facts.company
 
     def financial_statements(self, ref: CompanyRef) -> NormalizedFacts:
-        if self.facts_dir is not None:
-            return load_normalized_facts(ref.ticker.upper(), facts_dir=self.facts_dir)
-        return load_normalized_facts(ref.ticker.upper())
+        ticker = ref.ticker.upper()
+        facts_dir = self.facts_dir
+        if not self.offline and facts_dir is None:
+            # Live mode: warm the cache-first EDGAR client for this ticker so the
+            # offline normalizer has real XBRL on disk. In offline mode a missing
+            # cache is a loud error (never a silent network call).
+            EdgarClient(offline=False).get_company_facts(ticker)
+        if facts_dir is not None:
+            return load_normalized_facts(ticker, facts_dir=facts_dir)
+        return load_normalized_facts(ticker)
 
     def filings(
         self, ref: CompanyRef, forms: tuple[str, ...] = ("10-K", "10-Q", "8-K", "DEFM14A")
     ) -> list[FilingRef]:
-        if ref.cik:
-            return list_filings(ref.cik, forms=forms)
-        facts = self.financial_statements(ref)
-        return list_filings(facts.company.cik, forms=forms)
+        # list_filings resolves by TICKER (via the CIK index), not by CIK string.
+        return list_filings(
+            ref.ticker.upper(),
+            forms=forms,
+            client=EdgarClient(offline=self.offline),
+        )
 
 
 class FixtureProvider(SecEdgarProvider):

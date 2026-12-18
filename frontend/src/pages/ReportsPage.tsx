@@ -96,7 +96,7 @@ function ReportsBody() {
   return (
     <div className="space-y-4">
       <div className="grid gap-4 lg:grid-cols-3">
-        <Panel title="Generate deliverable" subtitle="Only deals with a committed fixture can produce a report">
+        <Panel title="Generate deliverable" subtitle="Reports are generated from the deal?s computed engine outputs">
           <div className="grid gap-3">
             <Field label="Format">
               <Select value={kind} onChange={(e) => setKind(e.target.value as 'excel' | 'pdf')}>
@@ -116,10 +116,9 @@ function ReportsBody() {
               {generate.pending ? 'Building…' : `Generate ${kind.toUpperCase()}`}
             </Button>
             {generate.error && <ErrorBanner message={generate.error} />}
-            <NoticeBar tone="warn">
-              Fixture coverage is explicit: this build ships committed SEC data for Synopsys/ANSYS and Cisco/Splunk
-              only. A deal on other tickers ({fixtureTickers}) returns an explicit 409 rather than a document full
-              of placeholders.
+            <NoticeBar tone="info">
+              Reports are built from deterministic engine outputs for the selected deal ({fixtureTickers}). If required
+              source data is unavailable for a deal, the API returns an explicit error instead of a placeholder document.
             </NoticeBar>
           </div>
         </Panel>
@@ -137,7 +136,7 @@ function ReportsBody() {
           ) : rows.length === 0 ? (
             <EmptyState
               title="No reports yet"
-              hint="Generate an Excel workbook or PDF for this deal. Both are produced from committed fixtures by the deterministic engine."
+              hint="Generate an Excel workbook or PDF for this deal. Outputs are produced by the deterministic engine from recorded inputs."
             />
           ) : (
             <Table>

@@ -191,6 +191,29 @@ def _apply_correlation(independent: np.ndarray, corr: np.ndarray) -> np.ndarray:
 # ---------------------------------------------------------------------------
 # Model evaluation
 # ---------------------------------------------------------------------------
+# UI/persisted configurations often name a driver after the assumption label
+# (e.g. ``synergy_run_rate``) rather than the engine's canonical key
+# (``synergies``). Resolve those aliases here so a saved simulation still
+# produces metrics; the original variable name is preserved for the tornado.
+_MODEL_DRIVER_ALIASES: dict[str, dict[str, str]] = {
+    "merger": {"synergy_run_rate": "synergies", "synergy": "synergies"},
+    "valuation": {
+        "fcff_by_year": "fcf_stream",
+        "terminal_value_gordon": "terminal_value",
+        "terminal_value_exit": "terminal_value",
+    },
+    "lbo": {"exit_equity_value": "exit_equity", "entry_equity_value": "entry_equity"},
+}
+
+# Preferred headline metric per model, used when the caller does not specify
+# one. Falls back to the first computed metric if none of these are present.
+_PREFERRED_METRIC: dict[str, tuple[str, ...]] = {
+    "merger": ("accretion_dilution", "pro_forma_eps"),
+    "valuation": ("enterprise_value", "implied_price"),
+    "lbo": ("irr", "moic"),
+}
+
+
 def _evaluate(
     samples: dict[str, np.ndarray], base_inputs: dict[str, Any], model_kind: str
 ) -> dict[str, np.ndarray]:
@@ -201,7 +224,9 @@ def _evaluate(
     (documented in FINANCIAL_METHODOLOGY.md). Values the base inputs do not
     define are omitted rather than zero-filled.
     """
-    merged = {**base_inputs, **samples}
+    aliases = _MODEL_DRIVER_ALIASES.get(model_kind, {})
+    normalized = {aliases.get(name, name): values for name, values in samples.items()}
+    merged = {**base_inputs, **normalized}
 
     def get(name: str, default: float | None = None) -> Any:
         v = merged.get(name, default)
@@ -514,9 +539,18 @@ def tornado_sensitivity(
     # Reference run at the median of every input.
     medians = {name: float(_median_of(spec)) for name, spec in distributions.items()}
     reference = _evaluate({k: np.array([v]) for k, v in medians.items()}, base_inputs, model_kind)
-    target_metric = metric or next(iter(reference), None)
+    target_metric = metric
     if target_metric is None:
-        raise SimulationError("model produced no output metrics to sensitise")
+        target_metric = next(
+            (m for m in _PREFERRED_METRIC.get(model_kind, ()) if m in reference), None
+        )
+    if target_metric is None:
+        target_metric = next(iter(reference), None)
+    if target_metric is None:
+        raise SimulationError(
+            "model produced no output metrics to sensitise; base_inputs must contain the "
+            "drivers required by the selected model_kind"
+        )
 
     base_value = float(np.asarray(reference[target_metric]).ravel()[0])
 

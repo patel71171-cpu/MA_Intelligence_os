@@ -29,7 +29,7 @@ def create_app() -> FastAPI:
         description=(
             "Institutional-grade M&A, investment banking, private equity and "
             "quantitative decision intelligence platform. "
-            "Educational / analytical decision support — not investment advice."
+            "Model-driven analytics based on cited sources and explicit assumptions."
         ),
         version="0.1.0",
         lifespan=lifespan,

@@ -94,7 +94,7 @@ export function OverviewPage() {
           {current?.mode === 'hypothetical' && (
             <NoticeBar tone="warn">
               <strong>{current.name}</strong> is in hypothetical mode. Run Valuation, Merger Model, LBO, or Monte Carlo
-              to populate model runs.
+              using your assumptions to generate live model outputs.
             </NoticeBar>
           )}
 
@@ -139,20 +139,25 @@ export function OverviewPage() {
               <div className="grid gap-3 lg:grid-cols-2">
                 <Panel title="EPS Accretion / (Dilution) Trajectory" subtitle="Standalone vs Pro Forma synergy paths">
                   <Chart
-                    height={230}
+                    height={280}
+                    showStats
+                    valueFormat={(v) => `${v >= 0 ? '+' : ''}${v.toFixed(2)}%`}
                     data={b.synergy_cases.map((c, i) => ({
                       type: 'scatter',
                       mode: 'lines+markers',
                       name: c.name,
                       x: b.periods.slice(-c.accretion_by_year.length),
                       y: c.accretion_by_year.map((v) => (v === null ? null : v * 100)),
-                      line: { color: CHART_PALETTE[i % CHART_PALETTE.length], width: 2 },
-                      marker: { size: 5 },
+                      line: { color: CHART_PALETTE[i % CHART_PALETTE.length], width: 2.5, shape: 'spline', smoothing: 0.3 },
+                      marker: { size: 6, color: CHART_PALETTE[i % CHART_PALETTE.length] },
+                      hovertemplate: '%{x}<br>%{y:+.2f}%<extra>%{fullData.name}</extra>',
                     }))}
                     layout={{
-                      yaxis: { title: { text: 'A/(D) %' }, zeroline: true, zerolinecolor: '#475569' },
+                      yaxis: { title: { text: 'Accretion / (Dilution)' }, ticksuffix: '%', zeroline: true, zerolinecolor: 'rgba(148,163,184,0.35)', zerolinewidth: 1 },
+                      xaxis: { title: { text: 'Period' } },
                       hovermode: 'x unified',
                     }}
+                    caption="Positive = accretive; negative = dilutive. Values are model outputs from the deterministic engine."
                   />
                 </Panel>
 

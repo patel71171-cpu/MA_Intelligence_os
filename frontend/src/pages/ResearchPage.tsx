@@ -208,7 +208,7 @@ export function ResearchPage() {
                 <Field label="Provider">
                   <Select value={newProvider} onChange={(e) => setNewProvider(e.target.value)}>
                     <option value="sec_edgar">SEC EDGAR</option>
-                    <option value="fixture">Offline Fixture</option>
+                    <option value="fixture">Cached reference (offline)</option>
                     <option value="india_mca_sebi">India MCA/SEBI (Stub)</option>
                     <option value="generic">Generic (Stub)</option>
                   </Select>
@@ -602,21 +602,27 @@ export function ResearchPage() {
                       <p className="text-[12px] text-ink-500">No series to plot.</p>
                     ) : (
                       <Chart
-                        height={280}
+                        height={320}
+                        showStats
                         data={series.map(([name, pts], i) => ({
                           type: 'scatter',
                           mode: 'lines+markers',
-                          name,
+                          name: name.replace(/_/g, ' '),
                           x: pts.x,
                           y: pts.y,
-                          line: { color: CHART_PALETTE[i % CHART_PALETTE.length], width: 2 },
-                          marker: { size: 5 },
+                          line: { color: CHART_PALETTE[i % CHART_PALETTE.length], width: 2.5, shape: 'spline', smoothing: 0.35 },
+                          marker: { size: 5, color: CHART_PALETTE[i % CHART_PALETTE.length] },
+                          fill: i === 0 ? 'tozeroy' : 'none',
+                          fillcolor: i === 0 ? 'rgba(255,158,11,0.08)' : undefined,
+                          hovertemplate: '%{x}<br>%{y:,.0f}<extra>%{fullData.name}</extra>',
                         }))}
                         layout={{
-                          xaxis: { title: { text: 'Period end' } },
-                          yaxis: { title: { text: 'As filed' } },
+                          xaxis: { title: { text: 'Period end' }, type: 'category', tickangle: -30 },
+                          yaxis: { title: { text: 'Reported value' }, tickformat: ',.2s', separatethousands: true },
                           hovermode: 'x unified',
+                          legend: { orientation: 'h', y: 1.02, x: 0, xanchor: 'left', yanchor: 'bottom' },
                         }}
+                        caption="Values plotted exactly as filed (XBRL). Use the stats strip above for last/min/max/change."
                       />
                     )}
                   </Panel>

@@ -295,10 +295,15 @@ export function ComparisonPage() {
                 <Row key={h.id}>
                   <Td className="tnum text-ink-300">{h.id.slice(0, 8)}…</Td>
                   <Td className="text-ink-400">{formatDateTime(h.created_at)}</Td>
-                  <Td className="max-w-[260px] truncate font-mono text-[10.5px] text-ink-500" title={JSON.stringify(h.weights)}>
-                    {Object.entries(h.weights)
-                      .map(([k, v]) => `${k}:${v}`)
-                      .join(' ')}
+                  <Td className="max-w-[320px] text-[10.5px] text-ink-400">
+                    <div className="flex flex-wrap gap-x-2 gap-y-0.5">
+                      {Object.entries(h.weights).map(([k, v]) => (
+                        <span key={k} className="whitespace-nowrap">
+                          <span className="text-ink-500">{k.replace(/_/g, ' ')}:</span>{' '}
+                          <span className="font-mono text-ink-200">{typeof v === 'number' ? v.toFixed(2) : String(v)}</span>
+                        </span>
+                      ))}
+                    </div>
                   </Td>
                   <Td align="right" className="tnum text-ink-200">
                     {h.results.length}

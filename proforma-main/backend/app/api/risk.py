@@ -16,7 +16,15 @@ from sqlalchemy.orm import Session
 
 from backend.app.api.deals import _get_deal
 from backend.app.database import get_db
-from backend.app.models import Deal, Scenario, Simulation, SimulationSample, User, _utcnow
+from backend.app.models import (
+    Deal,
+    ModelRun,
+    Scenario,
+    Simulation,
+    SimulationSample,
+    User,
+    _utcnow,
+)
 from backend.app.schemas import SimulationCreate, SimulationOut
 from backend.app.security import get_current_user
 
@@ -48,6 +56,96 @@ class ScenarioCompareRequest(BaseModel):
     scenario_ids: list[str] = Field(min_length=2)
 
 
+def _number(value: Any) -> float | None:
+    """Accept only real finite numbers; never coerce missing data to zero."""
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return None
+    result = float(value)
+    return result if result == result and abs(result) != float("inf") else None
+
+
+def _latest_model_run(db: Session, deal_id: str, model_kind: str) -> ModelRun | None:
+    return db.scalars(
+        select(ModelRun)
+        .where(ModelRun.deal_id == deal_id, ModelRun.model_kind == model_kind)
+        .order_by(ModelRun.created_at.desc())
+    ).first()
+
+
+def _derived_model_inputs(db: Session, deal_id: str, model_kind: str) -> dict[str, Any]:
+    """Seed simulation drivers from the deal's latest deterministic model run.
+
+    A simulation must not invent base-case financials. Every value below is
+    read from a persisted engine run (its inputs or its outputs); drivers that
+    cannot be sourced are omitted, and the MC service reports the gap instead
+    of silently zero-filling it.
+    """
+    run = _latest_model_run(db, deal_id, model_kind)
+    if run is None:
+        return {}
+    out = run.outputs or {}
+    inp = run.inputs or {}
+    base: dict[str, Any] = {}
+
+    if model_kind == "merger":
+        contribution = out.get("contribution") or {}
+        consideration = out.get("consideration") or {}
+        accretion_rows = out.get("accretion") or []
+        first_year = (
+            accretion_rows[0] if accretion_rows and isinstance(accretion_rows[0], dict) else {}
+        )
+
+        acq_ni = _number(contribution.get("acquirer_net_income"))
+        acq_eps = _number(first_year.get("acquirer_standalone_eps"))
+        rate = _number(inp.get("new_debt_rate"))
+        debt = _number(inp.get("new_debt"))
+        cash = _number(inp.get("cash_on_hand_used"))
+        step_up = _number(inp.get("intangible_step_up"))
+        years = _number(inp.get("n_years"))
+
+        base = {
+            "acquirer_net_income": acq_ni,
+            "target_net_income": _number(contribution.get("target_net_income")),
+            "acquirer_shares": (
+                acq_ni / acq_eps if acq_ni is not None and acq_eps and acq_eps > 0 else None
+            ),
+            "new_shares_issued": _number(consideration.get("new_shares_issued")),
+            "tax_rate": _number(inp.get("marginal_tax_rate")),
+            "incremental_interest": rate * debt if rate is not None and debt is not None else None,
+            "foregone_interest": rate * cash if rate is not None and cash is not None else None,
+            "incremental_da": (
+                step_up / years if step_up is not None and years and years > 0 else None
+            ),
+            "synergies": _number(inp.get("synergy_run_rate")),
+            "target_shares": _number(consideration.get("target_shares")),
+            "offer_price": _number(consideration.get("total_per_share")),
+            "unaffected_price": _number(inp.get("premium_reference_price")),
+        }
+    elif model_kind == "valuation":
+        base = {
+            "fcf_stream": out.get("fcff_by_year"),
+            "wacc": _number(out.get("wacc")),
+            "terminal_value": _number(out.get("terminal_value_gordon"))
+            or _number(out.get("terminal_value_exit")),
+            "net_debt": _number(out.get("net_debt")),
+            "shares": _number(out.get("shares_diluted")),
+        }
+    # LBO runs do not persist exit equity; require explicit LBO drivers rather
+    # than reconstructing a return metric outside the deterministic engine.
+
+    return {key: value for key, value in base.items() if value is not None}
+
+
+def _resolved_base_inputs(
+    db: Session, deal_id: str, model_kind: str, explicit: dict[str, Any] | None
+) -> dict[str, Any]:
+    """Persisted run supplies the base case; user-supplied drivers override it."""
+    resolved = _derived_model_inputs(db, deal_id, model_kind)
+    if explicit:
+        resolved.update({k: v for k, v in explicit.items() if v is not None})
+    return resolved
+
+
 @router.post("/simulations", response_model=SimulationOut, status_code=201)
 def create_simulation(
     payload: SimulationCreate,
@@ -66,7 +164,9 @@ def create_simulation(
         model_version="1",
         distributions={d.variable: d.model_dump() for d in payload.distributions},
         correlation_matrix=payload.correlation,
-        base_inputs=payload.base_inputs,
+        base_inputs=_resolved_base_inputs(
+            db, payload.deal_id, payload.model_kind, payload.base_inputs
+        ),
         outputs={},
     )
     db.add(sim)
@@ -84,6 +184,11 @@ def run_simulation(
     from backend.app.services.monte_carlo import SimulationError, run_simulation
 
     sim = _get_sim(db, user, simulation_id)
+    # Older saved simulations may predate run-derived base inputs. Resolve them
+    # from the deal's persisted model run so a re-run produces real metrics.
+    base_inputs = _resolved_base_inputs(db, sim.deal_id, sim.model_kind, sim.base_inputs)
+    if base_inputs != sim.base_inputs:
+        sim.base_inputs = base_inputs
     sim.status = "running"
     db.flush()
     try:
@@ -93,7 +198,7 @@ def run_simulation(
             n_sims=sim.n_simulations,
             distributions=sim.distributions,
             correlation=sim.correlation_matrix,
-            base_inputs=sim.base_inputs,
+            base_inputs=base_inputs,
         )
     except SimulationError as exc:
         sim.status = "failed"

@@ -52,6 +52,7 @@ class FilingRef:
     filed: date
     accession: str  # dashed accession, e.g. "0001140361-24-020334"
     primary_document: str  # primary document filename within the filing
+    report_date: date | None = None  # period end when the submissions index provides one
 
     @property
     def accession_nodash(self) -> str:

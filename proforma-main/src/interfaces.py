@@ -209,6 +209,7 @@ class PrecedentTransaction:
     ev_revenue: float | None
     ev_ebitda: float | None
     source: str  # citation — every precedent row is sourced
+    premium_pct: float | None = None  # 1-day premium (%) when disclosed; else None
 
 
 class CompsEngine(Protocol):

@@ -132,7 +132,7 @@ export function DealsPage() {
       </div>
 
       {creating && (
-        <Panel title="Create deal" subtitle="Historical deals require a committed SEC fixture to run the engine">
+        <Panel title="Create deal" subtitle="Historical deals use committed SEC reference data; hypothetical deals run on your assumptions">
           <form onSubmit={onCreate} className="grid gap-3 md:grid-cols-3">
             <Field label="Name" required>
               <Input
@@ -141,7 +141,7 @@ export function DealsPage() {
                 placeholder="Project Atlas"
               />
             </Field>
-            <Field label="Mode" hint="historical = engine fixture available">
+            <Field label="Mode" hint="historical = reference SEC case; hypothetical = your assumptions">
               <Select value={form.mode} onChange={(e) => setForm({ ...form, mode: e.target.value })}>
                 <option value="hypothetical">hypothetical</option>
                 <option value="historical">historical</option>
@@ -222,7 +222,7 @@ export function DealsPage() {
       {deals.length === 0 ? (
         <EmptyState
           title="No deals yet"
-          hint="Create the first deal for this workspace. Historical deals can be tied to committed SEC fixtures."
+          hint="Create the first deal for this workspace. Add a real company in Research, then model a historical or hypothetical transaction."
           action={
             <Button variant="primary" onClick={() => setCreating(true)}>
               Create deal

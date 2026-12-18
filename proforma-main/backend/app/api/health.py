@@ -20,7 +20,8 @@ def health() -> dict:
         "ai_provider": settings.ai_provider,
         "financial_engine": "deterministic-python",
         "disclaimer": (
-            "Educational and analytical decision-support platform. "
-            "Not a substitute for professional investment, financial or legal advice."
+            "M&A Intelligence OS — institutional decision-support platform. "
+            "Outputs are model-driven analytics based on cited sources and user assumptions; "
+            "validate material decisions with your advisors and source filings."
         ),
     }

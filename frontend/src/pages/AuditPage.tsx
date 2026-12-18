@@ -152,11 +152,8 @@ export function AuditPage() {
                         {e.entity_type}
                         {e.entity_id ? <span className="ml-1 text-ink-600">{e.entity_id.slice(0, 8)}…</span> : null}
                       </Td>
-                      <Td
-                        className="max-w-[220px] truncate font-mono text-[10.5px] text-ink-500"
-                        title={e.detail ? JSON.stringify(e.detail) : undefined}
-                      >
-                        {e.detail ? JSON.stringify(e.detail) : '—'}
+                      <Td className="max-w-[260px] text-[11px] text-ink-400">
+                        <DetailSummary detail={e.detail} />
                       </Td>
                       <Td align="right" className="whitespace-nowrap text-ink-500">
                         {formatDateTime(e.created_at)}
@@ -239,7 +236,7 @@ export function AuditPage() {
         </Panel>
       </div>
 
-      <Panel title="Run inputs" subtitle="Exact payloads recorded with each model run">
+      <Panel title="Run inputs & outputs" subtitle="Recorded payload for each engine execution (expand a row)">
         {sortedRuns.length === 0 ? (
           <p className="text-[12px] text-ink-500">No runs to inspect.</p>
         ) : (
@@ -248,32 +245,102 @@ export function AuditPage() {
               <details key={run.id} className="rounded border border-ink-700 bg-ink-900 px-3 py-2">
                 <summary className="cursor-pointer text-[12px] text-ink-200">
                   <span className="font-medium">{humanize(run.model_kind)}</span>
-                  <span className="text-ink-500"> · {dealName} · </span>
+                  <span className="text-ink-500"> ? {dealName} ? </span>
                   <span className="tnum text-ink-500">{formatDateTime(run.created_at)}</span>
                   <span className="ml-2 text-ink-600">
                     ({formatNumber(Object.keys(run.inputs).length, 0)} inputs,{' '}
                     {formatNumber(Object.keys(run.outputs).length, 0)} outputs)
                   </span>
                 </summary>
-                <div className="mt-2 grid gap-3 md:grid-cols-2">
-                  <div>
-                    <div className="mb-1 text-[10px] font-semibold uppercase tracking-wider text-ink-500">Inputs</div>
-                    <pre className="max-h-52 overflow-auto rounded bg-ink-950 p-2 font-mono text-[10.5px] leading-relaxed text-ink-300">
-                      {JSON.stringify(run.inputs, null, 2)}
-                    </pre>
-                  </div>
-                  <div>
-                    <div className="mb-1 text-[10px] font-semibold uppercase tracking-wider text-ink-500">Outputs</div>
-                    <pre className="max-h-52 overflow-auto rounded bg-ink-950 p-2 font-mono text-[10.5px] leading-relaxed text-ink-300">
-                      {JSON.stringify(run.outputs, null, 2)}
-                    </pre>
-                  </div>
+                <div className="mt-3 grid gap-3 md:grid-cols-2">
+                  <KeyValueBlock title="Inputs" data={run.inputs} />
+                  <KeyValueBlock title="Outputs" data={run.outputs} />
                 </div>
               </details>
             ))}
           </div>
-        )}
-      </Panel>
+        )}      </Panel>
+    </div>
+  )
+}
+
+
+function formatValue(v: unknown): string {
+  if (v === null || v === undefined) return '?'
+  if (typeof v === 'number') {
+    if (!Number.isFinite(v)) return String(v)
+    const abs = Math.abs(v)
+    if (abs >= 1_000_000_000) return `${(v / 1_000_000_000).toFixed(3)}B`
+    if (abs >= 1_000_000) return `${(v / 1_000_000).toFixed(3)}M`
+    if (abs >= 10_000) return v.toLocaleString(undefined, { maximumFractionDigits: 2 })
+    if (Number.isInteger(v)) return String(v)
+    return v.toLocaleString(undefined, { maximumFractionDigits: 4 })
+  }
+  if (typeof v === 'boolean') return v ? 'Yes' : 'No'
+  if (typeof v === 'string') return v
+  if (Array.isArray(v)) {
+    if (v.length === 0) return '[]'
+    if (v.every((x) => typeof x === 'number' || typeof x === 'string' || typeof x === 'boolean' || x === null)) {
+      const preview = v.slice(0, 6).map((x) => formatValue(x)).join(', ')
+      return v.length > 6 ? `[${preview}, ? +${v.length - 6}]` : `[${preview}]`
+    }
+    return `${v.length} items`
+  }
+  if (typeof v === 'object') return `${Object.keys(v as object).length} fields`
+  return String(v)
+}
+
+function DetailSummary({ detail }: { detail: Record<string, unknown> | null }) {
+  if (!detail || Object.keys(detail).length === 0) return <span className="text-ink-600">?</span>
+  const entries = Object.entries(detail).slice(0, 4)
+  return (
+    <div className="flex flex-wrap gap-x-3 gap-y-0.5">
+      {entries.map(([k, v]) => (
+        <span key={k} className="truncate">
+          <span className="text-ink-500">{k.replace(/_/g, ' ')}:</span>{' '}
+          <span className="font-mono text-[10.5px] text-ink-200">{formatValue(v)}</span>
+        </span>
+      ))}
+      {Object.keys(detail).length > 4 && <span className="text-ink-600">+{Object.keys(detail).length - 4} more</span>}
+    </div>
+  )
+}
+
+function KeyValueBlock({ title, data }: { title: string; data: Record<string, unknown> }) {
+  const entries = Object.entries(data ?? {})
+  return (
+    <div>
+      <div className="mb-1.5 text-[10px] font-semibold uppercase tracking-wider text-ink-500">
+        {title} <span className="font-normal text-ink-600">({entries.length})</span>
+      </div>
+      {entries.length === 0 ? (
+        <p className="text-[11px] text-ink-600">No {title.toLowerCase()} recorded.</p>
+      ) : (
+        <div className="max-h-64 overflow-auto rounded border border-ink-800">
+          <table className="w-full text-[11px]">
+            <tbody>
+              {entries.map(([k, v]) => {
+                const complex = typeof v === 'object' && v !== null
+                return (
+                  <tr key={k} className="border-b border-ink-800/70 last:border-0">
+                    <td className="w-[42%] px-2 py-1 align-top font-medium text-ink-400">{k.replace(/_/g, ' ')}</td>
+                    <td className="px-2 py-1 align-top font-mono text-ink-100">
+                      {complex ? (
+                        <details>
+                          <summary className="cursor-pointer text-ink-400">{formatValue(v)}</summary>
+                          <pre className="mt-1 whitespace-pre-wrap break-all text-[10px] text-ink-300">{JSON.stringify(v, null, 2)}</pre>
+                        </details>
+                      ) : (
+                        formatValue(v)
+                      )}
+                    </td>
+                  </tr>
+                )
+              })}
+            </tbody>
+          </table>
+        </div>
+      )}
     </div>
   )
 }
